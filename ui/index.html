@@ -105,6 +105,8 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke
 
 <style>
 .lib{overflow:hidden}
+.credit{text-align:center;color:var(--mute);font-size:13px;margin-top:14px;letter-spacing:.01em}
+.credit b{color:var(--g2)}[data-theme=dark] .credit b{color:#5fe0a0}
 .bar{display:flex;align-items:center;gap:6px;padding:12px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .tab{padding:8px 14px;border-radius:10px;font-weight:700;color:var(--mute)}
 .tab em{font-style:normal;margin-left:6px;opacity:.75}
@@ -112,7 +114,7 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke
 [data-theme=dark] .tab.on{color:#5fe0a0}
 .search{margin-left:auto;display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:10px;padding:0 10px;height:38px;color:var(--mute)}
 .search input{border:0;outline:0;background:none;width:180px;-webkit-user-select:text;user-select:text}
-.list{max-height:calc(100vh - 330px);overflow:auto}
+.list{max-height:calc(100vh - 362px);overflow:auto}
 .it{display:grid;grid-template-columns:150px minmax(0,1fr) 220px 90px 130px;gap:16px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
 .it:hover{background:color-mix(in srgb,var(--soft) 45%,transparent)}
 .th{position:relative;width:150px;height:84px;border-radius:10px;overflow:hidden;background:linear-gradient(135deg,var(--g),var(--b));display:grid;place-items:center;color:#fff;font-weight:800}
@@ -148,6 +150,7 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke
  </div>
  <div class="list" id="list"></div>
 </section>
+<footer class="credit">Designed by <b>Arda Tüfekçi</b></footer>
 </main>
 
 <style>
@@ -177,7 +180,7 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke
 </style>
 <div class="modal" id="settings">
  <div class="card panel">
-  <h2>Ayarlar</h2><p>ArdSAVE53 <span id="ver"></span></p>
+  <h2>Ayarlar</h2><p>ArdSAVE53 <span id="ver"></span> · Designed by Arda Tüfekçi</p>
   <div class="f"><div><b>Otomatik indirme</b><span>Kopyaladığın link kendiliğinden iner</span></div><button class="sw" id="swAuto"></button></div>
   <div class="f"><div><b>Kayıt yeri</b><span id="setFolder"></span></div><button class="btn" id="chgFolder">Değiştir</button></div>
   <div class="f"><div><b>Tarayıcı çerezi</b><span>Instagram ya da özel videolar giriş isterse, giriş yaptığın tarayıcı</span></div>
