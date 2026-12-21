@@ -18,10 +18,22 @@ from urllib.parse import parse_qs, unquote, urlparse
 import webview
 
 APP_NAME = "ArdSAVE53"
-VERSION = "1.0"
+VERSION = "1.1"
 DATA_DIR = os.path.join(os.path.expanduser("~"), ".ardsave53")
 PREFS_PATH = os.path.join(DATA_DIR, "prefs.json")
 LIB_PATH = os.path.join(DATA_DIR, "library.json")
+LOG_PATH = os.path.join(DATA_DIR, "ardsave53.log")
+
+
+def log(msg):
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        if os.path.exists(LOG_PATH) and os.path.getsize(LOG_PATH) > 2_000_000:
+            os.replace(LOG_PATH, LOG_PATH + ".old")
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {msg}\n")
+    except Exception:
+        pass
 WORKERS = 2
 
 
@@ -42,6 +54,12 @@ def setup_bundled_tools():
                     os.chmod(p, os.stat(p).st_mode | 0o111)
                 except OSError:
                     pass
+
+
+def find_deno():
+    name = "deno.exe" if os.name == "nt" else "deno"
+    p = os.path.join(res_dir(), "bin", name)
+    return p if os.path.exists(p) else shutil.which("deno")
 
 
 def find_ffmpeg():
@@ -104,19 +122,26 @@ def extract_urls(text):
     return [normalize_url(u) for u in re.findall(r"https?://[^\s<>\"']+", text or "")]
 
 
+def is_bot_check(msg):
+    m = (msg or "").lower()
+    return "not a bot" in m or "sign in to confirm" in m or "login required" in m \
+        or "requires authentication" in m or "rate-limit" in m
+
+
 def friendly_error(msg):
     m = (msg or "").lower()
-    if any(k in m for k in ("login", "sign in", "cookies", "private", "rate-limit")):
-        return "Giriş gerekiyor: Ayarlar'dan tarayıcı çerezini seç"
+    if is_bot_check(m):
+        return "Site giriş istedi: Ayarlar > Tarayıcı çerezi'nden giriş yaptığın tarayıcıyı seç"
     if "unsupported url" in m:
         return "Bu linkte video bulunamadı"
-    if "404" in m or "not found" in m or "removed" in m:
-        return "Video bulunamadı (silinmiş olabilir)"
-    if "geo" in m or "not available in your country" in m:
+    if "http error 404" in m or "video unavailable" in m or "has been removed" in m:
+        return "Video bulunamadı (silinmiş ya da gizli olabilir)"
+    if "not available in your country" in m or "geo" in m:
         return "Bu video bölgende kapalı"
-    if "timed out" in m or "network" in m or "connection" in m:
+    if "timed out" in m or "network is unreachable" in m or "connection" in m:
         return "İnternet bağlantısı sorunu"
-    return (msg or "Bilinmeyen hata").replace("ERROR: ", "")[:180]
+    msg = (msg or "Bilinmeyen hata").replace("ERROR: ", "")
+    return msg.split(" Use --cookies")[0][:200]
 
 
 def open_path(path, reveal=False):
@@ -135,20 +160,23 @@ def open_path(path, reveal=False):
 
 
 class _Logger:
-    def __init__(self):
+    def __init__(self, tag=""):
         self.err = ""
+        self.tag = tag
 
     def debug(self, m):
-        pass
+        if not m.startswith("[download]"):
+            log(f"{self.tag} {m}")
 
     def info(self, m):
-        pass
+        log(f"{self.tag} {m}")
 
     def warning(self, m):
-        pass
+        log(f"{self.tag} WARNING {m}")
 
     def error(self, m):
         self.err = m
+        log(f"{self.tag} {m}")
 
 
 # ------------------------------------------------------------------ API (JS'e açık)
@@ -156,6 +184,7 @@ class Api:
     def __init__(self):
         self._win = None
         self._ffmpeg = find_ffmpeg()
+        self._deno = find_deno()
         self._lock = threading.Lock()
         self._q = queue.Queue()
         self._prefs = {
@@ -316,6 +345,8 @@ class Api:
         }
         if self._ffmpeg:
             o["ffmpeg_location"] = self._ffmpeg
+        if self._deno:
+            o["js_runtimes"] = {"deno": {"path": self._deno}}
         if it.get("cookies"):
             o["cookiesfrombrowser"] = (it["cookies"],)
         if it["mode"] == "audio":
@@ -369,7 +400,7 @@ class Api:
 
         it.update(status="running", pct=0, error="", speed="", eta="")
         self._push(it)
-        log = _Logger()
+        lg = _Logger(f"[{it['id']}]")
         last = {"t": 0, "part": 0}
 
         def meta(info):
@@ -406,14 +437,36 @@ class Api:
                 it["status"] = "converting" if "ExtractAudio" in n else "merging"
                 self._push(it)
 
-        with yt_dlp.YoutubeDL(self._opts(it, log, hook, pphook)) as ydl:
+        tries = [it.get("cookies") or ""]
+        if not tries[0]:
+            tries += ["chrome", "safari", "firefox", "edge", "brave"] if sys.platform == "darwin" \
+                else ["chrome", "edge", "firefox", "brave"]
+        info, err, first_err = None, "", ""
+        for ck in tries:
+            lg.err = ""
+            if ck:
+                it["status"] = "running"
+                it["speed"] = f"{ck.capitalize()} çereziyle deneniyor…"
+                self._push(it)
+            o = self._opts(dict(it, cookies=ck), lg, hook, pphook)
+            log(f"[{it['id']}] {it['url']} mode={it['mode']} q={it['quality']} cookies={ck or '-'}")
             try:
-                info = ydl.extract_info(it["url"], download=True)
-            except yt_dlp.utils.DownloadError as e:
-                it.update(status="error", error=friendly_error(log.err or str(e)))
-                if it["mode"] == "audio":
-                    self._cleanup(it)
-                return
+                with yt_dlp.YoutubeDL(o) as ydl:
+                    info = ydl.extract_info(it["url"], download=True)
+                err = ""
+                break
+            except Exception as e:  # noqa
+                err = lg.err or str(e)
+                log(f"[{it['id']}] FAILED: {err}")
+                first_err = first_err or err
+                if not is_bot_check(err) and "cookie" not in err.lower():
+                    break
+        if err:
+            err = first_err or err
+            it.update(status="error", error=friendly_error(err), error_raw=err[:600], speed="")
+            if it["mode"] == "audio":
+                self._cleanup(it)
+            return
         if info and info.get("entries"):
             info = next((x for x in info["entries"] if x), info)
         meta(info)
@@ -433,6 +486,13 @@ class Api:
 
 def main():
     setup_bundled_tools()
+    try:
+        import yt_dlp
+
+        log(f"ArdSAVE53 {VERSION} başladı | yt-dlp {yt_dlp.version.__version__} | "
+            f"deno={find_deno()} | ffmpeg={find_ffmpeg()} | {sys.platform}")
+    except Exception as e:  # noqa
+        log(f"başlangıç hatası: {e}")
     api = Api()
     html = os.path.join(res_dir(), "ui", "index.html")
     win = webview.create_window(APP_NAME, html, js_api=api, width=1180, height=780,
