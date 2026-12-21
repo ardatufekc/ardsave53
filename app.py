@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import webview
 
 APP_NAME = "ArdSAVE53"
-VERSION = "1.3"
+VERSION = "1.4"
 DATA_DIR = os.path.join(os.path.expanduser("~"), ".ardsave53")
 PREFS_PATH = os.path.join(DATA_DIR, "prefs.json")
 LIB_PATH = os.path.join(DATA_DIR, "library.json")
@@ -354,7 +354,9 @@ class Api:
             "no_warnings": True, "noprogress": True, "logger": logger,
             "progress_hooks": [hook], "postprocessor_hooks": [pphook],
             "retries": 10, "fragment_retries": 10, "overwrites": False,
-            "concurrent_fragment_downloads": 4,
+            "concurrent_fragment_downloads": 8,
+            # YouTube tek parça indirmeyi yavaşlatıyor; 10 MB'lık parçalar hız sınırını aşar
+            "http_chunk_size": 10 * 1024 * 1024,
         }
         if self._ffmpeg:
             o["ffmpeg_location"] = self._ffmpeg
@@ -531,6 +533,11 @@ class Api:
                 self._push(it)
             elif d["status"] == "finished":
                 last["part"] += 1
+                el = d.get("elapsed") or 0
+                sz = d.get("total_bytes") or d.get("downloaded_bytes") or 0
+                if el:
+                    log(f"[{it['id']}] parça bitti: {sz / 1048576:.1f} MB, {el:.1f} sn, "
+                        f"{sz / 1048576 / el:.1f} MB/sn")
 
         def pphook(d):
             if d["status"] == "started":
