@@ -50,7 +50,7 @@ jobs:
           path: dist/ArdSAVE53-Windows-Kurulum.exe
 
   mac:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
