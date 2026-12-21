@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import webview
 
 APP_NAME = "ArdSAVE53"
-VERSION = "1.2"
+VERSION = "1.3"
 DATA_DIR = os.path.join(os.path.expanduser("~"), ".ardsave53")
 PREFS_PATH = os.path.join(DATA_DIR, "prefs.json")
 LIB_PATH = os.path.join(DATA_DIR, "library.json")
@@ -130,6 +130,8 @@ def is_bot_check(msg):
 
 def friendly_error(msg):
     m = (msg or "").lower()
+    if "binarycookies" in m or ("operation not permitted" in m and "safari" in m):
+        return "Safari çerezi okunamadı: Ayarlar > Tarayıcı çerezi'ni 'Yok' ya da 'Chrome' yap"
     if is_bot_check(m):
         return "Site giriş istedi: Ayarlar > Tarayıcı çerezi'nden giriş yaptığın tarayıcıyı seç"
     if "unsupported url" in m:
@@ -537,10 +539,12 @@ class Api:
                 it["pct"] = 100
                 self._push(it)
 
-        tries = [it.get("cookies") or ""]
-        if not tries[0]:
-            tries += ["chrome", "safari", "firefox", "edge", "brave"] if sys.platform == "darwin" \
-                else ["chrome", "edge", "firefox", "brave"]
+        # Önce çerezsiz dene; olmazsa seçilen tarayıcı, sonra diğerleri.
+        # Safari çerezleri macOS'ta Tam Disk Erişimi istediği için en sona kalır.
+        order = ["chrome", "firefox", "edge", "brave", "safari"] if sys.platform == "darwin" \
+            else ["chrome", "edge", "firefox", "brave"]
+        chosen = it.get("cookies") or ""
+        tries = [""] + ([chosen] if chosen else []) + [b for b in order if b != chosen]
         info, err, first_err = None, "", ""
         for ck in tries:
             lg.err = ""
@@ -558,8 +562,13 @@ class Api:
             except Exception as e:  # noqa
                 err = lg.err or str(e)
                 log(f"[{it['id']}] FAILED: {err}")
-                first_err = first_err or err
-                if not is_bot_check(err) and "cookie" not in err.lower():
+                if not ("cookie" in err.lower() or "operation not permitted" in err.lower()):
+                    first_err = first_err or err
+                cookie_problem = "cookie" in err.lower() or "operation not permitted" in err.lower() \
+                    or "keyring" in err.lower() or "keychain" in err.lower()
+                if ck and cookie_problem:
+                    continue  # bu tarayıcının çerezi okunamadı, sıradakine geç
+                if not is_bot_check(err):
                     break
         if err:
             err = first_err or err
