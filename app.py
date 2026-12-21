@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import webview
 
 APP_NAME = "ArdSAVE53"
-VERSION = "1.1"
+VERSION = "1.2"
 DATA_DIR = os.path.join(os.path.expanduser("~"), ".ardsave53")
 PREFS_PATH = os.path.join(DATA_DIR, "prefs.json")
 LIB_PATH = os.path.join(DATA_DIR, "library.json")
@@ -159,6 +159,13 @@ def open_path(path, reveal=False):
         pass
 
 
+def _nowin():
+    """Windows'ta ffmpeg için siyah konsol penceresi açılmasın."""
+    if os.name == "nt":
+        return {"creationflags": 0x08000000}
+    return {}
+
+
 class _Logger:
     def __init__(self, tag=""):
         self.err = ""
@@ -192,6 +199,10 @@ class Api:
             "audio": "mp3", "auto": True, "cookies": "", "theme": "light",
         }
         self._prefs.update(read_json(PREFS_PATH, {}))
+        if self._prefs.get("quality") not in ("best", "2160", "1440", "1080", "720"):
+            self._prefs["quality"] = "best"
+        if self._prefs.get("audio") not in ("mp3", "wav"):
+            self._prefs["audio"] = "mp3"
         self._items = {it["id"]: it for it in read_json(LIB_PATH, []) if "id" in it}
         self._last_clip = None
         self._seen = set()
@@ -352,24 +363,21 @@ class Api:
         if it["mode"] == "audio":
             # Ses ayrı geçici klasöre iner; aynı adlı videon varsa ona dokunulmaz
             o["outtmpl"] = os.path.join(self._tmp(it), "%(title).150B.%(ext)s")
-            if it["audio"] == "mp3":
-                o["format"] = "ba/b"
-                o["postprocessors"] = [{"key": "FFmpegExtractAudio",
-                                        "preferredcodec": "mp3", "preferredquality": "320"}]
-            else:  # orijinal ses, dönüştürme yok = kayıpsız
-                o["format"] = "ba/b"
+            o["format"] = "ba/b"
+            codec = "wav" if it["audio"] == "wav" else "mp3"
+            pp = {"key": "FFmpegExtractAudio", "preferredcodec": codec}
+            if codec == "mp3":
+                pp["preferredquality"] = "320"
+            o["postprocessors"] = [pp]
         else:
             q = it["quality"]
-            if q == "premiere":
-                o["format"] = "bv*+ba/b"
-                o["format_sort"] = ["vcodec:h264", "res", "acodec:aac"]
-                o["merge_output_format"] = "mp4"
-            elif q in ("2160", "1440", "1080", "720", "480"):
+            if q in ("2160", "1440", "1080", "720"):
                 o["format"] = f"bv*[height<={q}]+ba/b[height<={q}]/bv*+ba/b"
-                o["merge_output_format"] = "mp4/mkv"
-            else:  # en iyi: yeniden kodlama yok, sadece birleştirme
+            else:  # en iyi, 4K'ya kadar (8K'yı da alır)
                 o["format"] = "bv*+ba/b"
-                o["merge_output_format"] = "mp4/mkv"
+            # Aynı çözünürlükte H.264/AAC varsa onu seç: dönüştürmeye gerek kalmaz
+            o["format_sort"] = ["res", "fps", "vcodec:h264", "acodec:aac"]
+            o["merge_output_format"] = "mp4"
         return o
 
     def _tmp(self, it):
@@ -394,6 +402,97 @@ class Api:
         shutil.move(path, dest)
         self._cleanup(it)
         return dest
+
+    # ---- Premiere uyumu: her video H.264/HEVC + AAC .mp4 olarak biter
+    def _probe(self, path):
+        try:
+            r = subprocess.run([self._ffmpeg, "-hide_banner", "-i", path], capture_output=True,
+                               text=True, errors="ignore", **_nowin())
+            import re
+
+            v = re.search(r"Video: (\w+)", r.stderr)
+            a = re.search(r"Audio: (\w+)", r.stderr)
+            h = re.search(r"Video: .*?, (\d{3,5})x(\d{3,5})", r.stderr)
+            return (v.group(1) if v else ""), (a.group(1) if a else ""), (int(h.group(2)) if h else 0)
+        except Exception:
+            return "", "", 0
+
+    def _encoders(self):
+        if not hasattr(self, "_enc_cache"):
+            try:
+                r = subprocess.run([self._ffmpeg, "-hide_banner", "-encoders"], capture_output=True,
+                                   text=True, errors="ignore", **_nowin())
+                self._enc_cache = r.stdout
+            except Exception:
+                self._enc_cache = ""
+        return self._enc_cache
+
+    def _make_premiere_ready(self, it, path, duration):
+        if not self._ffmpeg or not path or not os.path.exists(path):
+            return path
+        vc, ac, h = self._probe(path)
+        log(f"[{it['id']}] codec video={vc} audio={ac} height={h}")
+        v_ok = vc in ("h264", "hevc")
+        a_ok = ac in ("aac", "mp3", "")
+        if v_ok and a_ok and path.lower().endswith(".mp4"):
+            return path
+        out = os.path.splitext(path)[0] + ".ardsave-tmp.mp4"
+        mbps = 50 if h >= 2000 else 28 if h >= 1400 else 14 if h >= 1000 else 8
+        if v_ok:
+            vargs = [["-c:v", "copy"]]
+        else:
+            enc = self._encoders()
+            vargs = []
+            if "h264_videotoolbox" in enc:
+                vargs.append(["-c:v", "h264_videotoolbox", "-b:v", f"{mbps}M", "-maxrate", f"{mbps * 2}M"])
+            if "h264_nvenc" in enc:
+                vargs.append(["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "18", "-b:v", "0"])
+            if "h264_qsv" in enc:
+                vargs.append(["-c:v", "h264_qsv", "-global_quality", "18"])
+            if "h264_amf" in enc:
+                vargs.append(["-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "18", "-qp_p", "18"])
+            vargs.append(["-c:v", "libx264", "-preset", "veryfast", "-crf", "17"])
+        it["status"] = "converting_video"
+        it["pct"] = 0
+        self._push(it)
+        for va in vargs:
+            cmd = [self._ffmpeg, "-hide_banner", "-y", "-i", path, "-map", "0:v:0", "-map", "0:a:0?",
+                   *va, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "320k",
+                   "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", out]
+            if va[1] == "copy":
+                cmd[cmd.index("-pix_fmt"):cmd.index("-pix_fmt") + 2] = []
+            log(f"[{it['id']}] ffmpeg {' '.join(va)}")
+            try:
+                pr = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                      errors="ignore", **_nowin())
+                last = 0
+                for line in pr.stdout:
+                    if line.startswith("out_time_us=") and duration:
+                        try:
+                            sec = int(line.split("=")[1]) / 1e6
+                        except ValueError:
+                            continue
+                        if time.time() - last > 0.5:
+                            last = time.time()
+                            it["pct"] = round(min(sec / duration * 100, 99.9), 1)
+                            self._push(it)
+                err = pr.stderr.read()
+                if pr.wait() == 0 and os.path.exists(out) and os.path.getsize(out) > 0:
+                    final = os.path.splitext(path)[0] + ".mp4"
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+                    os.replace(out, final)
+                    return final
+                log(f"[{it['id']}] ffmpeg failed: {err[-400:]}")
+            except Exception as e:  # noqa
+                log(f"[{it['id']}] ffmpeg error: {e}")
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+        return path
 
     def _run(self, it):
         import yt_dlp
@@ -435,6 +534,7 @@ class Api:
             if d["status"] == "started":
                 n = d.get("postprocessor", "")
                 it["status"] = "converting" if "ExtractAudio" in n else "merging"
+                it["pct"] = 100
                 self._push(it)
 
         tries = [it.get("cookies") or ""]
@@ -478,6 +578,8 @@ class Api:
             path = path or info.get("filepath") or ""
         if it["mode"] == "audio":
             path = self._move_out(it, path)
+        else:
+            path = self._make_premiere_ready(it, path, (info or {}).get("duration") or 0)
         it.update(status="done", pct=100, file=path, speed="", eta="",
                   ext=os.path.splitext(path)[1].lstrip(".").upper() if path else "",
                   height=(info or {}).get("height") or 0,
