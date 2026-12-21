@@ -1,0 +1,94 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    # Her pazartesi yeniden derle: indirme motoru (yt-dlp) siteler değiştikçe güncelleniyor
+    - cron: "0 4 * * 1"
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Paketleri kur
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+      - name: Deno indir
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip -OutFile deno.zip
+          Expand-Archive deno.zip -DestinationPath bin
+      - name: Derle
+        shell: bash
+        run: |
+          pyinstaller --noconfirm --windowed --name ArdSAVE53 --icon assets/icon.ico \
+            --add-data "ui;ui" --add-binary "bin/deno.exe;bin" \
+            --collect-all imageio_ffmpeg --collect-all yt_dlp_ejs --collect-all webview app.py
+      - name: Kurulum dosyası
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          $env:APPVER = "1.${{ github.run_number }}"
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win
+          path: dist/ArdSAVE53-Windows-Kurulum.exe
+
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Paketleri kur
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+      - name: Deno indir
+        run: |
+          curl -fsSL -o deno.zip https://github.com/denoland/deno/releases/latest/download/deno-aarch64-apple-darwin.zip
+          mkdir -p bin && unzip -o deno.zip -d bin && chmod +x bin/deno
+      - name: Derle
+        run: |
+          pyinstaller --noconfirm --windowed --name ArdSAVE53 --icon assets/icon.icns \
+            --osx-bundle-identifier com.ardatufekci.ardsave53 \
+            --add-data "ui:ui" --add-binary "bin/deno:bin" \
+            --collect-all imageio_ffmpeg --collect-all yt_dlp_ejs --collect-all webview app.py
+      - name: DMG oluştur
+        run: |
+          mkdir -p dmg && cp -R dist/ArdSAVE53.app dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname ArdSAVE53 -srcfolder dmg -ov -format UDZO dist/ArdSAVE53-Mac.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: dist/ArdSAVE53-Mac.dmg
+
+  release:
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.${{ github.run_number }}
+          name: ArdSAVE53 v1.${{ github.run_number }}
+          make_latest: true
+          body: |
+            **Windows:** ArdSAVE53-Windows-Kurulum.exe → indir, çalıştır, kur.
+            **Mac (Apple Silicon):** ArdSAVE53-Mac.dmg → aç, ArdSAVE53'ü Applications'a sürükle. İlk açılışta sağ tık → Aç.
+          files: out/*
